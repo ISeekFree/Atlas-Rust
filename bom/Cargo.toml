@@ -1,0 +1,6 @@
+[package]
+name = "atlas-bom"
+version = "0.1.0"
+edition = "2021"
+description = "AtlasRS dependency-alignment marker; use atlas-starter for runtime"
+

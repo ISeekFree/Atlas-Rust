@@ -1,0 +1,34 @@
+[package]
+name = "atlas-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Atlas style Rust WebMVC SDK"
+license = "MIT"
+
+[workspace]
+resolver = "2"
+members = [
+    "common",
+    "auth",
+    "web",
+    "integrations/mongo",
+    "integrations/redis",
+    "integrations/grpc",
+    "starter",
+    "bom",
+    "demo",
+]
+
+[dependencies]
+atlas-common = { path = "common" }
+atlas-auth = { path = "auth" }
+atlas-web = { path = "web" }
+
+[dev-dependencies]
+async-trait = "0.1"
+axum = "0.8.9"
+http-body-util = "0.1.3"
+serde_json = "1.0"
+tokio = { version = "1.53", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5.3", features = ["util"] }
+

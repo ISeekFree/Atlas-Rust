@@ -1,0 +1,13 @@
+[package]
+name = "atlas-starter"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+atlas-common = { path = "../common" }
+atlas-auth = { path = "../auth" }
+atlas-web = { path = "../web" }
+atlas-mongo = { path = "../integrations/mongo" }
+atlas-redis = { path = "../integrations/redis" }
+atlas-grpc = { path = "../integrations/grpc" }
+
