@@ -10,6 +10,48 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Mongo documents written through Atlas never carry Rust type metadata.
+///
+/// The Java SDK calls this metadata a discriminator and stores it in fields
+/// such as `_t` or `className`. Keeping those fields out of the persistence
+/// contract allows a model to move packages or be decoded by another Atlas
+/// implementation without a class-name check.
+pub const MONGO_DISCRIMINATOR_ENABLED: bool = false;
+
+/// Legacy discriminator keys that are ignored on both writes and reads.
+pub const MONGO_DISCRIMINATOR_FIELDS: &[&str] = &["_t", "className", "_class"];
+
+/// Remove discriminator metadata recursively from a BSON-shaped JSON value.
+///
+/// Rust Atlas intentionally keeps the Mongo driver behind `MongoBackend`, so
+/// this helper is the shared boundary for driver adapters and the registry.
+/// It also handles nested documents and arrays, matching how Mongo codecs can
+/// encounter type metadata in embedded values.
+pub fn without_discriminator(mut document: serde_json::Value) -> serde_json::Value {
+    strip_discriminator_fields(&mut document);
+    document
+}
+
+/// Remove legacy discriminator fields in place.
+pub fn strip_discriminator_fields(document: &mut serde_json::Value) {
+    match document {
+        serde_json::Value::Object(fields) => {
+            for key in MONGO_DISCRIMINATOR_FIELDS {
+                fields.remove(*key);
+            }
+            for value in fields.values_mut() {
+                strip_discriminator_fields(value);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                strip_discriminator_fields(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MongoConfig {
@@ -65,6 +107,13 @@ fn default_enabled() -> bool {
 }
 
 impl MongoConfig {
+    /// Atlas does not expose a per-datastore discriminator switch. The
+    /// framework-wide persistence contract always omits implementation type
+    /// names from Mongo documents.
+    pub const fn discriminator_enabled(&self) -> bool {
+        MONGO_DISCRIMINATOR_ENABLED
+    }
+
     /// Load only `framework.mongo` from a JSON document. YAML users can
     /// deserialize their YAML with their chosen parser into `serde_json::Value`
     /// and call `from_value`; this keeps the core module lightweight.
@@ -199,6 +248,34 @@ impl<T> MongoRegistry<T> {
     }
 }
 
+impl<T: MongoBackend> MongoRegistry<T> {
+    /// Insert through the framework boundary. Discriminator fields are
+    /// stripped before a driver adapter receives the document.
+    pub fn insert(
+        &self,
+        datastore: &str,
+        collection: &str,
+        id: &str,
+        document: serde_json::Value,
+    ) -> AtlasResult<()> {
+        self.get(datastore)?
+            .insert(datastore, collection, id, without_discriminator(document))
+    }
+
+    /// Read through the framework boundary. Legacy discriminator fields are
+    /// removed before the document is returned to the application.
+    pub fn find(
+        &self,
+        datastore: &str,
+        collection: &str,
+        id: &str,
+    ) -> AtlasResult<Option<serde_json::Value>> {
+        self.get(datastore)?
+            .find(datastore, collection, id)
+            .map(|value| value.map(without_discriminator))
+    }
+}
+
 pub trait EntityMetadata {
     fn mongo_datastore(&self) -> &str {
         "default"
@@ -286,7 +363,10 @@ impl MongoBackend for MemoryMongo {
         self.values
             .lock()
             .map_err(|_| AtlasError::new("Mongo lock poisoned"))?
-            .insert((datastore.into(), collection.into(), id.into()), document);
+            .insert(
+                (datastore.into(), collection.into(), id.into()),
+                without_discriminator(document),
+            );
         Ok(())
     }
     fn find(
@@ -300,7 +380,8 @@ impl MongoBackend for MemoryMongo {
             .lock()
             .map_err(|_| AtlasError::new("Mongo lock poisoned"))?
             .get(&(datastore.into(), collection.into(), id.into()))
-            .cloned())
+            .cloned()
+            .map(without_discriminator))
     }
     fn delete(&self, datastore: &str, collection: &str, id: &str) -> AtlasResult<bool> {
         Ok(self
@@ -344,5 +425,63 @@ mod tests {
             .unwrap();
         assert_eq!(datastore.cluster.as_deref(), Some("primary"));
         assert_eq!(datastore.map_packages, vec!["demo.catalog"]);
+    }
+
+    #[test]
+    fn discriminator_is_disabled_globally_and_legacy_fields_are_ignored() {
+        let config = MongoConfig::default();
+        assert!(!config.discriminator_enabled());
+        assert!(!MONGO_DISCRIMINATOR_ENABLED);
+
+        let backend = MemoryMongo::default();
+        backend
+            .insert(
+                "default",
+                "catalog",
+                "item-1",
+                serde_json::json!({
+                    "_id": "item-1",
+                    "_t": "OldCatalogItem",
+                    "className": "legacy.CatalogItem",
+                    "_class": "legacy",
+                    "name": "Atlas",
+                    "nested": [{"_t": "OldNested", "value": 7}]
+                }),
+            )
+            .unwrap();
+
+        let item = backend
+            .find("default", "catalog", "item-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(item["name"], "Atlas");
+        assert_eq!(item["nested"][0]["value"], 7);
+        assert!(item.get("_t").is_none());
+        assert!(item.get("className").is_none());
+        assert!(item.get("_class").is_none());
+        assert!(item["nested"][0].get("_t").is_none());
+    }
+
+    #[test]
+    fn registry_applies_the_same_policy_to_driver_adapters() {
+        let config = MongoConfig::default();
+        let backend = MemoryMongo::default();
+        let mut values = HashMap::new();
+        values.insert("default".into(), backend);
+        let registry = MongoRegistry::new(&config, values).unwrap();
+
+        registry
+            .insert(
+                "default",
+                "catalog",
+                "item-2",
+                serde_json::json!({"className": "legacy", "name": "Atlas"}),
+            )
+            .unwrap();
+        let item = registry
+            .find("default", "catalog", "item-2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(item, serde_json::json!({"name": "Atlas"}));
     }
 }

@@ -9,11 +9,13 @@ AtlasRS 是 `../Atlas` Java SDK 的 Rust 实现，采用 Tokio 生态中官方�
 | `atlas-common` | `Response`、`Paged`、`AtlasException`、错误码、`framework.*` 配置读取 |
 | `atlas-auth` | JWT HMAC 签名/验证；不硬编码业务 claim |
 | `atlas-web` | Axum WebMVC 统一层：上下文、loader/customizer、统一响应、异常、CORS、鉴权 |
-| `atlas-mongo` | Mongo 多 cluster/datastore 路由、索引描述、CRUD 后端抽象 |
+| `atlas-mongo` | Mongo 多 cluster/datastore 路由、索引描述、无 discriminator 的 CRUD 后端抽象 |
 | `atlas-redis` | Redis 配置、key builder、客户端抽象和内存测试后端 |
 | `atlas-grpc` | gRPC server/client 配置、命名 channel、目标地址和 metadata 契约 |
 
 可只依赖需要的 crate，也可以直接依赖根 crate `atlas-rs` 获得 common/auth/web 的 facade。Mongo、Redis、gRPC 的真实客户端由应用按需接入各自 Rust 官方/主流 driver；框架提供与 Java Atlas 一致的配置、路由和扩展边界，解析配置不会连接外部服务。
+
+`atlas-mongo` 默认全局关闭 discriminator。通过 `MongoRegistry::insert/find` 或内置的 `MemoryMongo` 写入、读取时，`_t`、`className` 和 `_class` 等类型字段都会被移除，历史文档中的这些字段不会参与应用读取。驱动适配器应通过同一 registry 边界提交文档，集合名和业务字段才是持久化契约。
 
 ## Axum quick start
 
